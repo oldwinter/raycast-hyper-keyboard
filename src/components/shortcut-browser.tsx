@@ -1,7 +1,10 @@
+import path from "node:path";
 import { Action, ActionPanel, Color, Icon, Image, Keyboard, List, openExtensionPreferences } from "@raycast/api";
 import { useState } from "react";
 import { KEYBOARD_ROWS } from "../layout";
+import { descriptionLines } from "../lib/description";
 import { browseEmptyState } from "../lib/empty-state";
+import { isAbsoluteAppBundle } from "../lib/files";
 import type { Preferences, ShortcutAssignment, ShortcutMap } from "../types";
 
 interface ShortcutBrowserProps {
@@ -11,38 +14,74 @@ interface ShortcutBrowserProps {
   onRefresh?: () => void;
 }
 
+function escapeMarkdownText(value: string): string {
+  return value.replace(/[\\`*_{}[\]()#+\-!<>]/g, "\\$&");
+}
+
 function sourceLabel(source: ShortcutAssignment["source"]): string {
-  if (source === "raycast") return "Raycast";
-  if (source === "canvas") return "Canvas";
-  return "Custom";
+  switch (source) {
+    case "raycast":
+      return "Raycast";
+    case "canvas":
+      return "Canvas";
+    case "custom":
+      return "Custom";
+    default: {
+      const _exhaustive: never = source;
+      return _exhaustive;
+    }
+  }
 }
 
 function sourceColor(source: ShortcutAssignment["source"]): Color {
-  if (source === "raycast") return Color.Blue;
-  if (source === "canvas") return Color.Purple;
-  return Color.Green;
+  switch (source) {
+    case "raycast":
+      return Color.Blue;
+    case "canvas":
+      return Color.Purple;
+    case "custom":
+      return Color.Green;
+    default: {
+      const _exhaustive: never = source;
+      return _exhaustive;
+    }
+  }
 }
 
 function imageLike(assignment: ShortcutAssignment | undefined): Image.ImageLike {
   const icon = assignment?.icon;
   if (!icon) return Icon.Keyboard;
-  if (icon.kind === "app") return { fileIcon: icon.value };
-  if (icon.kind === "emoji") return icon.value;
-  return { source: icon.value, fallback: Icon.Keyboard };
+  switch (icon.kind) {
+    case "app":
+      return isAbsoluteAppBundle(icon.value) ? { fileIcon: icon.value } : Icon.Keyboard;
+    case "emoji":
+      return icon.value;
+    case "file":
+    case "url":
+      return { source: icon.value, fallback: Icon.Keyboard };
+    default: {
+      const _exhaustive: never = icon;
+      return _exhaustive;
+    }
+  }
 }
 
-function shortcutMarkdown(key: string, assignments: ShortcutAssignment[]): string {
-  if (assignments.length === 0) return `# Hyper + ${key}\n\nNo shortcut is assigned to this key.`;
+function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+export function shortcutMarkdown(key: string, assignments: ShortcutAssignment[]): string {
+  if (assignments.length === 0) return `# Hyper + ${escapeMarkdownText(key)}\n\nNo shortcut is assigned to this key.`;
   return assignments
     .map((assignment, index) => {
-      const title = assignment.title.toLowerCase().replace(/\s+/g, "");
-      const description = assignment.description
-        ?.split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .filter((line) => line.toLowerCase().replace(/\s+/g, "") !== title)
+      const notes = descriptionLines(assignment.title, assignment.description)
+        .map((line) => escapeMarkdownText(line))
         .join("\n\n");
-      return `${index === 0 ? `# Hyper + ${key}` : "---"}\n\n## ${assignment.title}\n\n${description || "No additional notes."}`;
+      const sourceMeta =
+        assignments.length > 1
+          ? `\n\n_Source: ${sourceLabel(assignment.source)}${assignment.commandId ? ` · \`${assignment.commandId.replace(/`/g, "\\`")}\`` : ""}_`
+          : "";
+      return `${index === 0 ? `# Hyper + ${escapeMarkdownText(key)}` : "---"}\n\n## ${escapeMarkdownText(assignment.title)}${sourceMeta}\n\n${notes || "No additional notes."}`;
     })
     .join("\n\n");
 }
@@ -56,21 +95,43 @@ function ShortcutActions({
   assignments: ShortcutAssignment[];
   onRefresh?: () => void;
 }) {
-  const primary = assignments[0];
+  const appAssignments = assignments.filter(
+    (assignment): assignment is ShortcutAssignment & { icon: { kind: "app"; value: string } } =>
+      assignment.icon?.kind === "app" && isAbsoluteAppBundle(assignment.icon.value),
+  );
+  const sourcePaths = [...new Set(assignments.map((assignment) => assignment.sourcePath).filter(Boolean))] as string[];
+
   return (
     <ActionPanel>
-      <Action.CopyToClipboard title="Copy Shortcut" content={`⌃⌥⇧⌘ ${keyLabel}`} icon={Icon.CopyClipboard} />
-      {primary?.icon?.kind === "app" ? (
-        <Action.Open title={`Open ${primary.title}`} target={primary.icon.value} icon={imageLike(primary)} />
-      ) : null}
-      {primary?.sourcePath ? <Action.ShowInFinder path={primary.sourcePath} /> : null}
-      <Action
-        title="Refresh Keymap"
-        icon={Icon.ArrowClockwise}
-        onAction={onRefresh}
-        shortcut={Keyboard.Shortcut.Common.Refresh}
-      />
-      <Action title="Open Extension Preferences" icon={Icon.Gear} onAction={openExtensionPreferences} />
+      <ActionPanel.Section>
+        <Action.CopyToClipboard title="Copy Shortcut" content={`⌃⌥⇧⌘ ${keyLabel}`} icon={Icon.CopyClipboard} />
+        {appAssignments.map((assignment, index) => (
+          <Action.Open
+            key={`${assignment.icon.value}-${index}`}
+            title={`Open ${assignment.title}`}
+            target={assignment.icon.value}
+            icon={imageLike(assignment)}
+          />
+        ))}
+        {sourcePaths.map((sourcePath) => (
+          <Action.ShowInFinder
+            key={sourcePath}
+            title={`Show ${path.basename(sourcePath)} in Finder`}
+            path={sourcePath}
+          />
+        ))}
+      </ActionPanel.Section>
+      <ActionPanel.Section>
+        {onRefresh ? (
+          <Action
+            title="Refresh Keymap"
+            icon={Icon.ArrowClockwise}
+            onAction={onRefresh}
+            shortcut={Keyboard.Shortcut.Common.Refresh}
+          />
+        ) : null}
+        <Action title="Open Extension Preferences" icon={Icon.Gear} onAction={openExtensionPreferences} />
+      </ActionPanel.Section>
     </ActionPanel>
   );
 }
@@ -83,6 +144,7 @@ export function ShortcutBrowser({ shortcutMap, preferences, isLoading, onRefresh
     <List
       isLoading={isLoading}
       isShowingDetail
+      filtering={{ keepSectionOrder: true }}
       searchBarPlaceholder="Search a key, app, action, or source…"
       onSearchTextChange={setSearchText}
     >
@@ -90,23 +152,52 @@ export function ShortcutBrowser({ shortcutMap, preferences, isLoading, onRefresh
         icon={searchText.trim() ? Icon.MagnifyingGlass : Icon.Keyboard}
         title={empty.title}
         description={empty.description}
+        actions={
+          <ActionPanel>
+            <Action title="Open Extension Preferences" icon={Icon.Gear} onAction={openExtensionPreferences} />
+            {onRefresh ? (
+              <Action
+                title="Refresh Keymap"
+                icon={Icon.ArrowClockwise}
+                onAction={onRefresh}
+                shortcut={Keyboard.Shortcut.Common.Refresh}
+              />
+            ) : null}
+          </ActionPanel>
+        }
       />
       {shortcutMap.warnings.length > 0 ? (
-        <List.Section title="Needs attention" subtitle={`${shortcutMap.warnings.length} warnings`}>
+        <List.Section title="Needs attention" subtitle={pluralize(shortcutMap.warnings.length, "warning")}>
           {shortcutMap.warnings.map((warning, index) => (
             <List.Item
               key={`warning-${index}`}
               icon={{ source: Icon.ExclamationMark, tintColor: Color.Orange }}
               title={warning}
+              detail={
+                <List.Item.Detail
+                  markdown={`## Needs Attention\n\n${escapeMarkdownText(warning)}`}
+                  metadata={
+                    <List.Item.Detail.Metadata>
+                      <List.Item.Detail.Metadata.Label
+                        title="Status"
+                        text={{ value: "Warning", color: Color.Orange }}
+                        icon={Icon.ExclamationMark}
+                      />
+                    </List.Item.Detail.Metadata>
+                  }
+                />
+              }
               actions={
                 <ActionPanel>
                   <Action title="Open Extension Preferences" icon={Icon.Gear} onAction={openExtensionPreferences} />
-                  <Action
-                    title="Refresh Keymap"
-                    icon={Icon.ArrowClockwise}
-                    onAction={onRefresh}
-                    shortcut={Keyboard.Shortcut.Common.Refresh}
-                  />
+                  {onRefresh ? (
+                    <Action
+                      title="Refresh Keymap"
+                      icon={Icon.ArrowClockwise}
+                      onAction={onRefresh}
+                      shortcut={Keyboard.Shortcut.Common.Refresh}
+                    />
+                  ) : null}
                 </ActionPanel>
               }
             />
@@ -117,10 +208,14 @@ export function ShortcutBrowser({ shortcutMap, preferences, isLoading, onRefresh
         const visibleKeys = row.keys.filter((key) => preferences.showUnassignedKeys || shortcutMap.keys.has(key));
         if (visibleKeys.length === 0) return null;
         return (
-          <List.Section key={row.id} title={row.title} subtitle={`${visibleKeys.length} keys`}>
+          <List.Section key={row.id} title={row.title} subtitle={pluralize(visibleKeys.length, "key")}>
             {visibleKeys.map((key) => {
               const assignments = shortcutMap.keys.get(key)?.assignments ?? [];
               const primary = assignments[0];
+              const sources = [...new Set(assignments.map((assignment) => sourceLabel(assignment.source)))];
+              const sourcePaths = [
+                ...new Set(assignments.map((assignment) => assignment.sourcePath).filter(Boolean)),
+              ] as string[];
               return (
                 <List.Item
                   key={key}
@@ -142,7 +237,7 @@ export function ShortcutBrowser({ shortcutMap, preferences, isLoading, onRefresh
                       ? [{ tag: { value: sourceLabel(primary.source), color: sourceColor(primary.source) } }]
                       : []),
                     ...(assignments.length > 1
-                      ? [{ tag: { value: `${assignments.length} conflicts`, color: Color.Red } }]
+                      ? [{ tag: { value: `${assignments.length} assignments`, color: Color.Red } }]
                       : []),
                   ]}
                   detail={
@@ -151,8 +246,11 @@ export function ShortcutBrowser({ shortcutMap, preferences, isLoading, onRefresh
                       metadata={
                         <List.Item.Detail.Metadata>
                           <List.Item.Detail.Metadata.Label title="Shortcut" text={`⌃⌥⇧⌘ ${key}`} icon={Icon.Keyboard} />
-                          {primary ? (
-                            <List.Item.Detail.Metadata.Label title="Source" text={sourceLabel(primary.source)} />
+                          {sources.length > 0 ? (
+                            <List.Item.Detail.Metadata.Label
+                              title={sources.length > 1 ? "Sources" : "Source"}
+                              text={sources.join(" · ")}
+                            />
                           ) : null}
                           {assignments.length > 1 ? (
                             <List.Item.Detail.Metadata.Label
@@ -160,9 +258,13 @@ export function ShortcutBrowser({ shortcutMap, preferences, isLoading, onRefresh
                               text={{ value: `${assignments.length} assignments`, color: Color.Red }}
                             />
                           ) : null}
-                          {primary?.sourcePath ? (
-                            <List.Item.Detail.Metadata.Label title="Read from" text={primary.sourcePath} />
-                          ) : null}
+                          {sourcePaths.map((sourcePath, index) => (
+                            <List.Item.Detail.Metadata.Label
+                              key={sourcePath}
+                              title={index === 0 ? "Read from" : ""}
+                              text={sourcePath}
+                            />
+                          ))}
                         </List.Item.Detail.Metadata>
                       }
                     />

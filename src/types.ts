@@ -1,3 +1,5 @@
+import type { PhysicalKey } from "./layout";
+
 export type ShortcutSource = "raycast" | "canvas" | "custom";
 
 export type IconReference =
@@ -7,24 +9,22 @@ export type IconReference =
   | { kind: "emoji"; value: string };
 
 export interface ShortcutAssignment {
-  key: string;
+  key: PhysicalKey;
   title: string;
   description?: string;
   source: ShortcutSource;
   sourcePath?: string;
   commandId?: string;
-  extensionId?: string;
   icon?: IconReference;
-  enabled?: boolean;
 }
 
 export interface ShortcutKey {
-  key: string;
+  key: PhysicalKey;
   assignments: ShortcutAssignment[];
 }
 
 export interface ShortcutMap {
-  keys: Map<string, ShortcutKey>;
+  keys: Map<PhysicalKey, ShortcutKey>;
   sourceFiles: string[];
   warnings: string[];
   loadedAt: Date;

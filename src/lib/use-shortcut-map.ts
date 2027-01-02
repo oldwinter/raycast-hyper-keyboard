@@ -1,8 +1,8 @@
 import { environment, getPreferenceValues } from "@raycast/api";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { loadShortcutMap } from "../data/load";
 import type { Preferences, ShortcutMap } from "../types";
-import { generateKeyboardPreview, type KeyboardPreviewPaths } from "./preview";
+import { generateKeyboardPreview, type KeyboardAppearance, type KeyboardPreviewPaths } from "./preview";
 
 interface ShortcutMapState {
   data?: ShortcutMap;
@@ -19,12 +19,18 @@ export interface ShortcutMapLoadResult {
 
 export async function loadShortcutMapState(
   preferences: Preferences,
-  options: { previews: boolean; supportPath: string },
+  options: { previews: boolean; supportPath: string; appearance?: KeyboardAppearance },
 ): Promise<ShortcutMapLoadResult> {
   const data = await loadShortcutMap(preferences);
   if (!options.previews) return { data };
   try {
-    return { data, previews: await generateKeyboardPreview(data, options.supportPath) };
+    return {
+      data,
+      previews: await generateKeyboardPreview(data, options.supportPath, {
+        appearance: options.appearance,
+        showUnassignedKeys: preferences.showUnassignedKeys,
+      }),
+    };
   } catch (previewError) {
     const message = previewError instanceof Error ? previewError.message : String(previewError);
     return {
@@ -41,8 +47,23 @@ export async function loadShortcutMapState(
 
 export function useShortcutMap(options: { previews?: boolean } = {}): ShortcutMapState {
   const withPreviews = options.previews ?? false;
-  const preferences = getPreferenceValues<Preferences>();
-  const preferencesSignature = JSON.stringify(preferences);
+  const rawPreferences = getPreferenceValues<Preferences>();
+  const { readRaycastSnapshots, raycastSnapshotsDirectory, readCanvas, canvasPath, customConfigPath } = rawPreferences;
+  const showUnassignedKeys = withPreviews ? rawPreferences.showUnassignedKeys : true;
+  const appearance: KeyboardAppearance = environment.appearance === "light" ? "light" : "dark";
+
+  const preferences = useMemo<Preferences>(
+    () => ({
+      readRaycastSnapshots,
+      raycastSnapshotsDirectory,
+      readCanvas,
+      canvasPath,
+      customConfigPath,
+      showUnassignedKeys,
+    }),
+    [readRaycastSnapshots, raycastSnapshotsDirectory, readCanvas, canvasPath, customConfigPath, showUnassignedKeys],
+  );
+
   const [data, setData] = useState<ShortcutMap>();
   const [previews, setPreviews] = useState<KeyboardPreviewPaths>();
   const [error, setError] = useState<string>();
@@ -55,17 +76,20 @@ export function useShortcutMap(options: { previews?: boolean } = {}): ShortcutMa
     let isActive = true;
     setIsLoading(true);
     setError(undefined);
-    void loadShortcutMapState(JSON.parse(preferencesSignature) as Preferences, {
+    void loadShortcutMapState(preferences, {
       previews: withPreviews,
       supportPath: environment.supportPath,
+      appearance,
     })
       .then((result) => {
         if (!isActive) return;
         setData(result.data);
-        if (result.previews) setPreviews(result.previews);
+        setPreviews(result.previews);
       })
       .catch((loadError: unknown) => {
         if (!isActive) return;
+        setData(undefined);
+        setPreviews(undefined);
         setError(loadError instanceof Error ? loadError.message : String(loadError));
       })
       .finally(() => {
@@ -74,7 +98,7 @@ export function useShortcutMap(options: { previews?: boolean } = {}): ShortcutMa
     return () => {
       isActive = false;
     };
-  }, [revision, preferencesSignature, withPreviews]);
+  }, [revision, preferences, withPreviews, appearance]);
 
   return { data, previews, error, isLoading, refresh };
 }

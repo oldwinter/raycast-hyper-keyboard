@@ -14,8 +14,12 @@ if (!existsSync(viteNode)) {
 }
 
 const result = spawnSync(viteNode, [script, ...process.argv.slice(2)], {
-  cwd: root,
   stdio: "inherit",
 });
+
+if (result.error) {
+  console.error(`error: failed to run preview (${result.error.message})`);
+  process.exit(1);
+}
 
 process.exit(result.status ?? 1);
