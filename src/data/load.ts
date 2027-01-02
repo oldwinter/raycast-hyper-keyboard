@@ -1,65 +1,87 @@
-import { stat } from "node:fs/promises";
 import { parseCanvasShortcuts } from "./canvas";
 import { parseCustomShortcuts } from "./custom";
-import { defaultRaycastSnapshotsDirectory, findUsableRaycastSnapshot, parseRaycastSnapshot } from "./raycast";
+import { defaultRaycastSnapshotsDirectory, findUsableRaycastSnapshot, parseRaycastCommands } from "./raycast";
 import type { Preferences, ShortcutAssignment, ShortcutMap } from "../types";
-import { keyOrder } from "../layout";
-import { pathExists } from "../lib/files";
+import { keyOrder, type PhysicalKey } from "../layout";
+import { expandHomePath, pathExists } from "../lib/files";
 
-function comparable(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, "");
+const GENERIC_RAYCAST_TITLES = new Set(["Quicklink", "AI Command", "Raycast Command"]);
+
+function titleKey(value: string): string {
+  const alnum = value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  return alnum.length > 0 ? alnum : value.trim().toLowerCase();
+}
+
+function titleTokens(value: string): string[] {
+  return (
+    value.toLowerCase().match(/[a-z0-9]+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu) ??
+    []
+  );
 }
 
 function semanticTitle(value: string): string {
-  const normalized = comparable(value);
-  if (/ticktick|滴答清单/.test(normalized)) return "ticktick";
-  if (/clipboardhistory|raycastclipboard/.test(normalized)) return "clipboard";
-  if (/emojisearch|emoji搜索/.test(normalized)) return "emoji";
-  if (/searcharc|arc搜索/.test(normalized)) return "arcsearch";
-  if (/aicommand|ai指令/.test(normalized)) return "aicommand";
+  const normalized = titleKey(value);
+  if (/^(?:ticktick|滴答清单)$/.test(normalized)) return "ticktick";
+  if (/^(?:clipboardhistory|raycastclipboard|剪贴板(?:历史)?)$/.test(normalized)) return "clipboard";
+  if (/^(?:emojisearch|emoji搜索)$/.test(normalized)) return "emoji";
+  if (/^(?:searcharc|arc搜索)$/.test(normalized)) return "arcsearch";
+  if (/^(?:aicommand|ai指令)$/.test(normalized)) return "aicommand";
   return normalized;
 }
 
+function tokensSubset(shorter: string[], longer: string[]): boolean {
+  if (shorter.length === 0 || shorter.length > longer.length) return false;
+  const longerSet = new Set(longer);
+  return shorter.every((token) => longerSet.has(token));
+}
+
 function titlesMatch(left: string, right: string): boolean {
-  const a = comparable(left);
-  const b = comparable(right);
+  const a = titleKey(left);
+  const b = titleKey(right);
+  if (!a || !b) return false;
+  if (a === b || semanticTitle(left) === semanticTitle(right)) return true;
+
+  const leftTokens = titleTokens(left);
+  const rightTokens = titleTokens(right);
   return (
-    semanticTitle(left) === semanticTitle(right) ||
-    a === b ||
-    (a.length >= 3 && b.includes(a)) ||
-    (b.length >= 3 && a.includes(b))
+    (a.length >= 3 && tokensSubset(leftTokens, rightTokens)) || (b.length >= 3 && tokensSubset(rightTokens, leftTokens))
   );
 }
 
 function isGenericRaycastTitle(value: string): boolean {
-  return ["Quicklink", "AI Command", "Raycast Command"].includes(value);
+  return GENERIC_RAYCAST_TITLES.has(value);
 }
 
-function addAssignment(map: Map<string, ShortcutAssignment[]>, assignment: ShortcutAssignment): void {
+function assignmentIdentity(assignment: ShortcutAssignment): string {
+  if (assignment.commandId) return `cmd:${assignment.commandId}`;
+  return `${assignment.source}:${titleKey(assignment.title)}:${assignment.icon?.kind ?? ""}:${assignment.icon?.value ?? ""}`;
+}
+
+function addAssignment(map: Map<PhysicalKey, ShortcutAssignment[]>, assignment: ShortcutAssignment): void {
   const current = map.get(assignment.key) ?? [];
-  const duplicate = current.some(
-    (candidate) =>
-      (assignment.commandId && candidate.commandId === assignment.commandId) ||
-      (!assignment.commandId &&
-        comparable(candidate.title) === comparable(assignment.title) &&
-        candidate.source === assignment.source),
-  );
-  if (!duplicate) map.set(assignment.key, [...current, assignment]);
+  const identity = assignmentIdentity(assignment);
+  if (!current.some((candidate) => assignmentIdentity(candidate) === identity)) {
+    map.set(assignment.key, [...current, assignment]);
+  }
 }
 
-function mergeRaycastAssignment(map: Map<string, ShortcutAssignment[]>, raycast: ShortcutAssignment): void {
+function mergeRaycastAssignment(map: Map<PhysicalKey, ShortcutAssignment[]>, raycast: ShortcutAssignment): void {
   const current = map.get(raycast.key) ?? [];
+  if (raycast.commandId && current.some((candidate) => candidate.commandId === raycast.commandId)) {
+    return;
+  }
+
   const canvasIndex = current.findIndex(
     (candidate) =>
       candidate.source === "canvas" &&
       (titlesMatch(candidate.title, raycast.title) || isGenericRaycastTitle(raycast.title)),
   );
-  if (canvasIndex === -1) {
+  const canvas = canvasIndex >= 0 ? current[canvasIndex] : undefined;
+  if (!canvas) {
     addAssignment(map, raycast);
     return;
   }
 
-  const canvas = current[canvasIndex];
   const merged: ShortcutAssignment = {
     ...raycast,
     title: isGenericRaycastTitle(raycast.title) ? canvas.title : raycast.title,
@@ -74,9 +96,7 @@ function mergeRaycastAssignment(map: Map<string, ShortcutAssignment[]>, raycast:
 function dedupeAssignments(assignments: ShortcutAssignment[]): ShortcutAssignment[] {
   const seen = new Set<string>();
   return assignments.filter((assignment) => {
-    const identity =
-      assignment.commandId ??
-      `${comparable(assignment.title)}:${assignment.icon?.kind ?? ""}:${assignment.icon?.value ?? ""}`;
+    const identity = assignmentIdentity(assignment);
     if (seen.has(identity)) return false;
     seen.add(identity);
     return true;
@@ -84,18 +104,20 @@ function dedupeAssignments(assignments: ShortcutAssignment[]): ShortcutAssignmen
 }
 
 export async function loadShortcutMap(preferences: Preferences): Promise<ShortcutMap> {
-  const assignments = new Map<string, ShortcutAssignment[]>();
+  const assignments = new Map<PhysicalKey, ShortcutAssignment[]>();
   const warnings: string[] = [];
   const sourceFiles: string[] = [];
 
-  if (preferences.readCanvas && preferences.canvasPath) {
-    const canvasPath = preferences.canvasPath;
+  const configuredCanvasPath = preferences.canvasPath?.trim();
+  if (preferences.readCanvas && configuredCanvasPath) {
+    const canvasPath = expandHomePath(configuredCanvasPath);
     if (await pathExists(canvasPath)) {
       try {
         (await parseCanvasShortcuts(canvasPath)).forEach((assignment) => addAssignment(assignments, assignment));
         sourceFiles.push(canvasPath);
       } catch (error) {
-        warnings.push(`Canvas: ${error instanceof Error ? error.message : String(error)}`);
+        const message = error instanceof Error ? error.message : String(error);
+        warnings.push(`Canvas: ${message}. Fix the file or update Canvas File in Extension Preferences.`);
       }
     } else {
       warnings.push(`Canvas file not found: ${canvasPath}. Check the Canvas path in Extension Preferences.`);
@@ -103,47 +125,63 @@ export async function loadShortcutMap(preferences: Preferences): Promise<Shortcu
   }
 
   if (preferences.readRaycastSnapshots) {
-    const directory = preferences.raycastSnapshotsDirectory || defaultRaycastSnapshotsDirectory();
+    const configuredDir = preferences.raycastSnapshotsDirectory?.trim();
+    const directory = configuredDir ? expandHomePath(configuredDir) : defaultRaycastSnapshotsDirectory();
     try {
       const selection = await findUsableRaycastSnapshot(directory);
-      const snapshotPath = selection.snapshotPath;
       if (selection.skipped.length > 0) {
-        warnings.push("Skipped invalid Raycast snapshots: " + selection.skipped.join("; "));
+        warnings.push(
+          `Skipped invalid Raycast snapshots: ${selection.skipped.join("; ")}. Check Raycast Snapshot Directory in Extension Preferences.`,
+        );
       }
-      if (snapshotPath) {
-        (await parseRaycastSnapshot(snapshotPath)).forEach((assignment) =>
+      if (selection.snapshotPath && selection.commands) {
+        (await parseRaycastCommands(selection.commands, selection.snapshotPath)).forEach((assignment) =>
           mergeRaycastAssignment(assignments, assignment),
         );
-        sourceFiles.push(snapshotPath);
-        const ageInDays = Math.floor((Date.now() - (await stat(snapshotPath)).mtimeMs) / 86_400_000);
-        if (ageInDays > 14)
-          warnings.push(
-            `The newest Raycast settings snapshot is ${ageInDays} days old. Export fresh settings or check the snapshots directory in Extension Preferences.`,
-          );
+        sourceFiles.push(selection.snapshotPath);
+        if (selection.modifiedAtMs !== undefined) {
+          const ageInDays = Math.floor((Date.now() - selection.modifiedAtMs) / 86_400_000);
+          if (ageInDays > 14) {
+            warnings.push(
+              `The newest Raycast settings snapshot is ${ageInDays} days old. Export fresh settings or check the snapshots directory in Extension Preferences.`,
+            );
+          }
+        }
       } else {
         warnings.push(
           "No Raycast settings snapshot was found. Export Raycast settings or disable snapshot import in Extension Preferences.",
         );
       }
     } catch (error) {
-      warnings.push(`Raycast: ${error instanceof Error ? error.message : String(error)}`);
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(`Raycast: ${message}. Check Raycast Snapshot Directory in Extension Preferences.`);
     }
   }
 
-  if (preferences.customConfigPath) {
-    try {
-      const custom = await parseCustomShortcuts(preferences.customConfigPath);
-      custom.forEach(({ replace, ...assignment }) => {
-        if (replace) assignments.set(assignment.key, [assignment]);
-        else addAssignment(assignments, assignment);
-      });
-      sourceFiles.push(preferences.customConfigPath);
-    } catch (error) {
-      warnings.push(`Custom JSON: ${error instanceof Error ? error.message : String(error)}`);
+  const configuredCustomPath = preferences.customConfigPath?.trim();
+  if (configuredCustomPath) {
+    const customConfigPath = expandHomePath(configuredCustomPath);
+    if (await pathExists(customConfigPath)) {
+      try {
+        const custom = await parseCustomShortcuts(customConfigPath);
+        custom.forEach(({ replace, ...assignment }) => {
+          if (replace) {
+            const existingCustom = (assignments.get(assignment.key) ?? []).filter((item) => item.source === "custom");
+            assignments.set(assignment.key, existingCustom);
+          }
+          addAssignment(assignments, assignment);
+        });
+        sourceFiles.push(customConfigPath);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        warnings.push(`Custom JSON: ${message}. Fix the file or update Custom JSON in Extension Preferences.`);
+      }
+    } else {
+      warnings.push(`Custom JSON file not found: ${customConfigPath}. Check Custom JSON in Extension Preferences.`);
     }
   }
 
-  const keys = new Map(
+  const keys = new Map<PhysicalKey, { key: PhysicalKey; assignments: ShortcutAssignment[] }>(
     [...assignments.entries()]
       .sort(([left], [right]) => keyOrder(left) - keyOrder(right))
       .map(([key, values]) => [key, { key, assignments: dedupeAssignments(values) }]),

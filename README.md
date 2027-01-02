@@ -48,9 +48,9 @@ The extension auto-detects the local Raycast settings snapshot directory when it
 
 Canvas is not auto-detected. Set Preferences → Canvas File to import one. A personal vault path such as `~/oldwinter-notes/Atlas/Canvas/快捷键键盘布局/键盘快捷键映射图 - Hyper - macOS.canvas` is only an example. A missing Canvas file is an expected state, not an error: the keyboard still renders Raycast and JSON shortcuts, and the missing source is surfaced as a warning with a next step.
 
-Every other path can be overridden in Raycast Preferences. Raycast does not expose a public API for enumerating global command hotkeys, so the extension deliberately reads the newest cloud-sync snapshot rather than depending on the private live database. Snapshot age is shown as a warning.
+Every other path can be overridden in Raycast Preferences (leading `~/` paths are expanded). Raycast does not expose a public API for enumerating global command hotkeys, so the extension deliberately reads the newest cloud-sync snapshot rather than depending on the private live database. Snapshots older than 14 days are surfaced as a warning.
 
-JSON-based sources are capped at 16 MiB. Oversized or invalid files are reported as source warnings so the remaining available sources can still render.
+JSON-based sources are capped at 16 MiB and must be regular files. Missing, oversized, or invalid files are reported as source warnings with a next step so the remaining available sources can still render.
 
 ## Custom JSON
 
@@ -76,11 +76,11 @@ Start from [examples/hyper-shortcuts.example.json](examples/hyper-shortcuts.exam
 }
 ```
 
-`icon` accepts an emoji, an HTTPS URL, or a path relative to the JSON file. `appPath` uses the installed application's Finder icon.
+`icon` accepts an emoji, an HTTPS URL, or a local image path (relative to the JSON file or `~/`). `appPath` expects an absolute path to an installed `.app` bundle and uses its Finder icon.
 
 ## Privacy
 
-Shortcut data stays local. The extension only reads the files selected in Preferences. Public image URLs already present in the Canvas are downloaded into Raycast's extension support directory so they can appear in the generated keyboard; no configuration is uploaded.
+Shortcut data stays local. The extension only reads the files selected in Preferences. Public HTTPS image URLs already present in the Canvas or Custom JSON are downloaded into Raycast's extension support directory so they can appear in the generated keyboard (private/local-network URLs and non-image responses are rejected); no configuration is uploaded.
 
 ## Development
 

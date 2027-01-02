@@ -4,6 +4,7 @@ import {
   Detail,
   Icon,
   Keyboard,
+  List,
   getPreferenceValues,
   openExtensionPreferences,
 } from "@raycast/api";
@@ -11,13 +12,17 @@ import { ShortcutBrowser } from "./components/shortcut-browser";
 import type { Preferences } from "./types";
 import { useShortcutMap } from "./lib/use-shortcut-map";
 
+function escapeErrorLine(error: string): string {
+  return error.replace(/\r?\n+/g, " ").replace(/[\\`*_{}[\]()#<>]/g, "\\$&");
+}
+
 export default function BrowseHyperShortcuts() {
   const preferences = getPreferenceValues<Preferences>();
   const { data, error, isLoading, refresh } = useShortcutMap();
-  if (error)
+  if (error) {
     return (
       <Detail
-        markdown={`# Unable to load shortcuts\n\n${error}\n\nCheck your source paths in **Extension Preferences**, then run **Refresh Keymap** below.`}
+        markdown={`# Unable to load shortcuts\n\n${escapeErrorLine(error)}\n\nCheck your source paths in **Extension Preferences**, then run **Refresh Keymap** below.`}
         actions={
           <ActionPanel>
             <Action
@@ -31,6 +36,9 @@ export default function BrowseHyperShortcuts() {
         }
       />
     );
-  if (!data) return <Detail isLoading={isLoading} markdown="# Hyper Shortcuts\n\nReading your configured shortcuts…" />;
+  }
+  if (!data) {
+    return <List isLoading={isLoading} searchBarPlaceholder="Search a key, app, action, or source…" />;
+  }
   return <ShortcutBrowser shortcutMap={data} preferences={preferences} isLoading={isLoading} onRefresh={refresh} />;
 }

@@ -1,4 +1,6 @@
-const MAC_KEY_CODES: Record<number, string> = {
+import type { PhysicalKey } from "./layout";
+
+const MAC_KEY_CODES: Readonly<Record<number, PhysicalKey>> = {
   0: "A",
   1: "S",
   2: "D",
@@ -41,6 +43,7 @@ const MAC_KEY_CODES: Record<number, string> = {
   46: "M",
   47: ".",
   49: "Space",
+  76: "Enter",
   122: "F1",
   120: "F2",
   99: "F3",
@@ -55,6 +58,6 @@ const MAC_KEY_CODES: Record<number, string> = {
   111: "F12",
 };
 
-export function macKeyCodeToLabel(code: number): string | undefined {
-  return MAC_KEY_CODES[code];
+export function macKeyCodeToLabel(code: number): PhysicalKey | undefined {
+  return Object.hasOwn(MAC_KEY_CODES, code) ? MAC_KEY_CODES[code] : undefined;
 }

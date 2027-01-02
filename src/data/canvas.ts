@@ -1,36 +1,49 @@
 import path from "node:path";
-import { normalizeKey } from "../layout";
+import { normalizeKey, type PhysicalKey } from "../layout";
 import type { IconReference, ShortcutAssignment } from "../types";
-import { readJsonFile, resolveRelativeToAncestor } from "../lib/files";
+import { isRecord, readJsonFile, resolveRelativeToAncestor } from "../lib/files";
 
-interface CanvasNode {
+interface CanvasNodeBase {
   id: string;
-  type: "text" | "file" | "link" | "group";
-  text?: string;
-  file?: string;
-  url?: string;
   x: number;
   y: number;
   width: number;
   height: number;
 }
 
+interface CanvasTextNode extends CanvasNodeBase {
+  type: "text";
+  text?: string;
+}
+
+interface CanvasFileNode extends CanvasNodeBase {
+  type: "file";
+  file?: string;
+}
+
+interface CanvasLinkNode extends CanvasNodeBase {
+  type: "link";
+  url?: string;
+}
+
+interface CanvasGroupNode extends CanvasNodeBase {
+  type: "group";
+}
+
+type CanvasNode = CanvasTextNode | CanvasFileNode | CanvasLinkNode | CanvasGroupNode;
+
 interface KeyNode {
-  node: CanvasNode;
-  key: string;
+  node: CanvasTextNode;
+  key: PhysicalKey;
   body: string;
 }
 
-const CANVAS_NODE_TYPES = new Set<CanvasNode["type"]>(["text", "file", "link", "group"]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const CANVAS_NODE_TYPES: ReadonlySet<string> = new Set(["text", "file", "link", "group"]);
+const IMAGE_EXTENSION_PATTERN = /\.(?:png|jpe?g|webp|gif|svg)$/i;
 
 function isCanvasNode(value: unknown): value is CanvasNode {
-  if (!isRecord(value) || typeof value.id !== "string" || !CANVAS_NODE_TYPES.has(value.type as CanvasNode["type"])) {
-    return false;
-  }
+  if (!isRecord(value) || typeof value.id !== "string" || typeof value.type !== "string") return false;
+  if (!CANVAS_NODE_TYPES.has(value.type)) return false;
   if (
     ![value.x, value.y, value.width, value.height].every(
       (number) => typeof number === "number" && Number.isFinite(number),
@@ -43,38 +56,60 @@ function isCanvasNode(value: unknown): value is CanvasNode {
 
 function parseKeyNode(node: CanvasNode): KeyNode | undefined {
   if (node.type !== "text" || !node.text) return undefined;
-  const match = node.text.match(/^#{1,2}\s+([^\n]+)\n?([\s\S]*)$/);
-  if (!match) return undefined;
-  const key = normalizeKey(match[1]);
+  const match = node.text.match(/^\s*#{1,2}[ \t]+([^\r\n]+)(?:\r?\n([\s\S]*))?$/);
+  const heading = match?.[1];
+  if (!heading) return undefined;
+  const key = normalizeKey(heading);
   if (!key) return undefined;
-  return { node, key, body: match[2].trim() };
+  const body = cleanWikiLinks(match[2] ?? "");
+  return { node, key, body };
 }
 
 function cleanWikiLinks(value: string): string {
   return value
-    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
-    .replace(/\[\[([^\]]+)\]\]/g, "$1")
-    .replace(/\s+\n/g, "\n")
+    .replace(/\r\n?/g, "\n")
+    .replace(/!\[\[[^\]]*\]\]/g, "")
+    .replace(/\[\[([^\]|]+)\|([^\]]*)\]\]/g, (_, target: string, alias: string) => alias.trim() || target.trim())
+    .replace(/\[\[([^\]]*)\]\]/g, (_, target: string) => target.trim())
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("\n")
     .trim();
 }
 
-function titleFromBody(body: string): string {
-  const aliasedLink = body.match(/\[\[[^\]|]+\|([^\]]+)\]\]/)?.[1];
-  const directLink = body.match(/\[\[([^\]]+)\]\]/)?.[1];
-  const firstLine = cleanWikiLinks(body).split("\n").find(Boolean);
-  return (aliasedLink ?? directLink ?? firstLine ?? "Unlabeled shortcut").trim();
+function titleFromBody(cleanedBody: string): string {
+  return cleanedBody.split("\n").find(Boolean)?.trim() ?? "Unlabeled shortcut";
 }
 
-function isImageNode(node: CanvasNode): boolean {
-  const value = node.url ?? node.file ?? "";
-  return /\.(?:png|jpe?g|webp|gif|svg)(?:\?.*)?$/i.test(value);
+function isHttpsImageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === "https:" && IMAGE_EXTENSION_PATTERN.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function isImageNode(node: CanvasNode): node is CanvasFileNode | CanvasLinkNode {
+  if (node.type === "link" && typeof node.url === "string") {
+    return isHttpsImageUrl(node.url);
+  }
+  if (node.type === "file" && typeof node.file === "string") {
+    const cleanFile = node.file.split(/[?#]/, 1)[0] ?? "";
+    return IMAGE_EXTENSION_PATTERN.test(cleanFile);
+  }
+  return false;
 }
 
 function center(node: CanvasNode): [number, number] {
   return [node.x + node.width / 2, node.y + node.height / 2];
 }
 
-function nearestIcon(keyNode: CanvasNode, candidates: CanvasNode[]): CanvasNode | undefined {
+function nearestIcon(
+  keyNode: CanvasNode,
+  candidates: Array<CanvasFileNode | CanvasLinkNode>,
+): CanvasFileNode | CanvasLinkNode | undefined {
   const [keyX, keyY] = center(keyNode);
   return candidates
     .map((candidate) => {
@@ -85,18 +120,25 @@ function nearestIcon(keyNode: CanvasNode, candidates: CanvasNode[]): CanvasNode 
     .sort((left, right) => left.distance - right.distance)[0]?.candidate;
 }
 
-function iconFromNode(node: CanvasNode | undefined, canvasPath: string): IconReference | undefined {
+function iconFromNode(
+  node: CanvasFileNode | CanvasLinkNode | undefined,
+  canvasPath: string,
+): IconReference | undefined {
   if (!node) return undefined;
-  if (node.url) return { kind: "url", value: node.url };
-  if (!node.file) return undefined;
-  const absolutePath = path.isAbsolute(node.file)
-    ? node.file
-    : (resolveRelativeToAncestor(canvasPath, node.file) ?? path.resolve(path.dirname(canvasPath), node.file));
+  if (node.type === "link") {
+    const trimmedUrl = node.url?.trim();
+    return trimmedUrl && isHttpsImageUrl(trimmedUrl) ? { kind: "url", value: trimmedUrl } : undefined;
+  }
+  const fileRef = node.file?.trim();
+  if (!fileRef) return undefined;
+  const absolutePath = path.isAbsolute(fileRef)
+    ? path.normalize(fileRef)
+    : (resolveRelativeToAncestor(canvasPath, fileRef) ?? path.resolve(path.dirname(canvasPath), fileRef));
   return { kind: "file", value: absolutePath };
 }
 
 export async function parseCanvasShortcuts(canvasPath: string): Promise<ShortcutAssignment[]> {
-  const document = await readJsonFile<unknown>(canvasPath);
+  const document = await readJsonFile(canvasPath);
   if (!isRecord(document) || !Array.isArray(document.nodes)) throw new Error("Canvas does not contain a nodes array");
   const nodes = document.nodes.filter(isCanvasNode);
 
@@ -108,10 +150,9 @@ export async function parseCanvasShortcuts(canvasPath: string): Promise<Shortcut
     .map(({ key, body, node }) => ({
       key,
       title: titleFromBody(body),
-      description: cleanWikiLinks(body),
+      description: body,
       source: "canvas" as const,
       sourcePath: canvasPath,
       icon: iconFromNode(nearestIcon(node, imageNodes), canvasPath),
-      enabled: true,
     }));
 }
